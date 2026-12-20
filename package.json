@@ -1,0 +1,14 @@
+{
+  "name": "finwise-ai-workspace",
+  "version": "1.0.0",
+  "private": true,
+  "description": "FinWise AI - Personal Finance & Investment Platform",
+  "scripts": {
+    "dev": "node start-dev.mjs",
+    "start": "node start-dev.mjs",
+    "install:all": "npm --prefix backend install && npm --prefix finwiseai install",
+    "dev:backend": "npm --prefix backend start",
+    "dev:frontend": "npm --prefix finwiseai run dev",
+    "build": "npm --prefix finwiseai run build"
+  }
+}
