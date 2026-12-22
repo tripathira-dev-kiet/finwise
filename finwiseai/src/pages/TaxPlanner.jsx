@@ -32,11 +32,11 @@ const OLD_SLABS = [
   { limit: Infinity, rate: 0.30 },
 ];
 
-// --- Capital Gains Tax Rates ---
-const STCG_EQUITY_RATE = 0.15;     // 15% for listed equity held < 1 year
-const LTCG_EQUITY_RATE = 0.10;     // 10% beyond ₹1L exemption for equity held > 1 year
-const LTCG_EQUITY_EXEMPTION = 100000; // ₹1L exemption on equity LTCG
-const LTCG_OTHER_RATE = 0.20;      // 20% with indexation for non-equity assets
+// --- Capital Gains Tax Rates (Updated as per July 2024 Budget, FY 2024-25) ---
+const STCG_EQUITY_RATE = 0.20;         // 20% for listed equity held < 1 year (Sec 111A)
+const LTCG_EQUITY_RATE = 0.125;        // 12.5% beyond ₹1.25L exemption for equity held > 1 year (Sec 112A)
+const LTCG_EQUITY_EXEMPTION = 125000;  // ₹1.25L exemption on equity LTCG
+const LTCG_OTHER_RATE = 0.125;         // 12.5% without indexation for non-equity assets
 
 function calcSlabTax(taxableIncome, slabs) {
   let tax = 0;
@@ -192,21 +192,22 @@ export default function TaxPlanner() {
     const fdInt = Math.max(0, Number(fdInterest));
     const savInt = Math.max(0, Number(savingsInterest));
     const rental = Math.max(0, Number(rentalIncome));
+    const taxableRental = rental * 0.70; // Section 24(a): 30% standard deduction on rental income (both regimes)
     const other = Math.max(0, Number(otherIncome));
     const dividend = Math.max(0, Number(dividendIncome));
 
-    const totalGrossIncome = salaryIncome + fdInt + savInt + rental + other + dividend + stcgOth;
+    const totalGrossIncome = salaryIncome + fdInt + savInt + taxableRental + other + dividend + stcgOth;
 
-    if (salaryIncome === 0 && totalGrossIncome === 0) return null;
+    if (salaryIncome === 0 && totalGrossIncome === 0 && stcgEq === 0 && ltcgEq === 0 && ltcgOth === 0) return null;
 
     // === CAPITAL GAINS TAX (same for both regimes) ===
-    // STCG on equity: flat 15%
+    // STCG on equity: flat 20% (Sec 111A)
     const stcgEquityTax = stcgEq * STCG_EQUITY_RATE;
-    // STCG on other (debt/gold/property): taxed as per slab rate (calculated later)
-    // LTCG on equity: 10% beyond ₹1L exemption
+    // STCG on other (debt/gold/property): taxed as per slab rate
+    // LTCG on equity: 12.5% beyond ₹1.25L exemption (Sec 112A)
     const ltcgEquityTaxable = Math.max(0, ltcgEq - LTCG_EQUITY_EXEMPTION);
     const ltcgEquityTax = ltcgEquityTaxable * LTCG_EQUITY_RATE;
-    // LTCG on other: 20% flat with indexation
+    // LTCG on other: 12.5% flat (without indexation)
     const ltcgOtherTax = ltcgOth * LTCG_OTHER_RATE;
 
     const totalCapitalGainsTax = stcgEquityTax + ltcgEquityTax + ltcgOtherTax;
@@ -216,8 +217,8 @@ export default function TaxPlanner() {
 
     // === NEW REGIME ===
     const stdDedNew = 75000;
-    // New regime: salary + FD interest + savings interest + rental + other + dividend + STCG other
-    const grossNew = salaryIncome + fdInt + savInt + rental + other + dividend + stcgOth;
+    // New regime: salary + FD interest + savings interest + taxable rental + other + dividend + STCG other
+    const grossNew = salaryIncome + fdInt + savInt + taxableRental + other + dividend + stcgOth;
     const taxableNew = Math.max(0, grossNew - stdDedNew);
     let taxNew = calcSlabTax(taxableNew, NEW_SLABS);
     if (taxableNew <= 700000) taxNew = 0; // 87A rebate
@@ -228,9 +229,13 @@ export default function TaxPlanner() {
 
     // === OLD REGIME ===
     const stdDedOld = 50000;
-    const totalOldDeductions = Math.min(150000, Number(sec80C)) + Number(sec80D) + Number(hra) + Number(otherDeductions) + stdDedOld + sec80TTADeduction;
-    // Old regime: salary + FD interest + savings interest + rental + other + dividend + STCG other
-    const grossOld = salaryIncome + fdInt + savInt + rental + other + dividend + stcgOth;
+    const safeSec80C = Math.min(150000, Math.max(0, Number(sec80C)));
+    const safeSec80D = Math.max(0, Number(sec80D));
+    const safeHra = Math.max(0, Number(hra));
+    const safeOtherDed = Math.max(0, Number(otherDeductions));
+    const totalOldDeductions = safeSec80C + safeSec80D + safeHra + safeOtherDed + stdDedOld + sec80TTADeduction;
+    // Old regime: salary + FD interest + savings interest + taxable rental + other + dividend + STCG other
+    const grossOld = salaryIncome + fdInt + savInt + taxableRental + other + dividend + stcgOth;
     const taxableOld = Math.max(0, grossOld - totalOldDeductions);
     let taxOld = calcSlabTax(taxableOld, OLD_SLABS);
     if (taxableOld <= 500000) taxOld = 0; // 87A rebate
@@ -378,8 +383,8 @@ export default function TaxPlanner() {
                 </div>
                 <div className="grid gap-2">
                   <Label className="text-xs">STCG — Equity (Stocks/MF held &lt; 1yr)</Label>
-                  <Input type="number" value={stcgEquity} onChange={(e) => setStcgEquity(e.target.value)} placeholder="Taxed at 15% flat" className="bg-muted/30" />
-                  {Number(stcgEquity) > 0 && <p className="text-[10px] text-muted-foreground">Tax: {fmt(Number(stcgEquity) * 0.15)} @ 15%</p>}
+                  <Input type="number" value={stcgEquity} onChange={(e) => setStcgEquity(e.target.value)} placeholder="Taxed at 20% flat" className="bg-muted/30" />
+                  {Number(stcgEquity) > 0 && <p className="text-[10px] text-muted-foreground">Tax: {fmt(Number(stcgEquity) * 0.20)} @ 20%</p>}
                 </div>
                 <div className="grid gap-2">
                   <Label className="text-xs">STCG — Other (Debt/Gold/Property &lt; 3yr)</Label>
@@ -388,17 +393,17 @@ export default function TaxPlanner() {
                 </div>
                 <div className="grid gap-2">
                   <Label className="text-xs">LTCG — Equity (Stocks/MF held &gt; 1yr)</Label>
-                  <Input type="number" value={ltcgEquity} onChange={(e) => setLtcgEquity(e.target.value)} placeholder="10% above ₹1L exemption" className="bg-muted/30" />
+                  <Input type="number" value={ltcgEquity} onChange={(e) => setLtcgEquity(e.target.value)} placeholder="12.5% above ₹1.25L exemption" className="bg-muted/30" />
                   {Number(ltcgEquity) > 0 && (
                     <p className="text-[10px] text-muted-foreground">
-                      Exemption: ₹1,00,000 · Taxable: {fmt(Math.max(0, Number(ltcgEquity) - 100000))} · Tax: {fmt(Math.max(0, Number(ltcgEquity) - 100000) * 0.10)}
+                      Exemption: ₹1,25,000 · Taxable: {fmt(Math.max(0, Number(ltcgEquity) - 125000))} · Tax: {fmt(Math.max(0, Number(ltcgEquity) - 125000) * 0.125)}
                     </p>
                   )}
                 </div>
                 <div className="grid gap-2">
                   <Label className="text-xs">LTCG — Other (Debt/Gold/Property &gt; 3yr)</Label>
-                  <Input type="number" value={ltcgOther} onChange={(e) => setLtcgOther(e.target.value)} placeholder="20% with indexation" className="bg-muted/30" />
-                  {Number(ltcgOther) > 0 && <p className="text-[10px] text-muted-foreground">Tax: {fmt(Number(ltcgOther) * 0.20)} @ 20% with indexation</p>}
+                  <Input type="number" value={ltcgOther} onChange={(e) => setLtcgOther(e.target.value)} placeholder="12.5% without indexation" className="bg-muted/30" />
+                  {Number(ltcgOther) > 0 && <p className="text-[10px] text-muted-foreground">Tax: {fmt(Number(ltcgOther) * 0.125)} @ 12.5%</p>}
                 </div>
               </CollapsibleSection>
 
@@ -436,7 +441,7 @@ export default function TaxPlanner() {
                 <div className="grid gap-2">
                   <Label className="text-xs">Rental Income (Annual)</Label>
                   <Input type="number" value={rentalIncome} onChange={(e) => setRentalIncome(e.target.value)} placeholder="e.g. 120000" className="bg-muted/30" />
-                  {Number(rentalIncome) > 0 && <p className="text-[10px] text-muted-foreground">30% standard deduction available under old regime</p>}
+                  {Number(rentalIncome) > 0 && <p className="text-[10px] text-muted-foreground">30% standard deduction (Sec 24a) applied automatically in both regimes (Taxable: {fmt(Number(rentalIncome) * 0.70)})</p>}
                 </div>
                 <div className="grid gap-2">
                   <Label className="text-xs">Freelance / Other Income</Label>
@@ -469,10 +474,10 @@ export default function TaxPlanner() {
                           {isRec && <Badge className="bg-primary text-primary-foreground">Recommended</Badge>}
                         </div>
 
-                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-6">
+                        <div className="grid grid-cols-2 sm:grid-cols-5 gap-4">
                           <div>
-                            <p className="text-muted-foreground text-[10px] uppercase tracking-wider mb-1">Gross Income</p>
-                            <p className="font-semibold text-sm">{fmt(calculation.grossIncome)}</p>
+                            <p className="text-muted-foreground text-[10px] uppercase tracking-wider mb-1">Taxable Income</p>
+                            <p className="font-semibold text-sm">{fmt(data.taxable)}</p>
                           </div>
                           <div>
                             <p className="text-muted-foreground text-[10px] uppercase tracking-wider mb-1">Slab Tax</p>
@@ -481,6 +486,10 @@ export default function TaxPlanner() {
                           <div>
                             <p className="text-muted-foreground text-[10px] uppercase tracking-wider mb-1">Capital Gains Tax</p>
                             <p className="font-semibold text-sm">{fmt(data.capitalGainsTax)}</p>
+                          </div>
+                          <div>
+                            <p className="text-muted-foreground text-[10px] uppercase tracking-wider mb-1">Cess (4%)</p>
+                            <p className="font-semibold text-sm">{fmt(data.cess)}</p>
                           </div>
                           <div className={isRec ? "text-primary" : ""}>
                             <p className="text-muted-foreground text-[10px] uppercase tracking-wider mb-1">Total Payable</p>
@@ -510,7 +519,7 @@ export default function TaxPlanner() {
               </Card>
 
               {/* Investment Tax Breakdown */}
-              {(calculation?.capitalGains.totalTax > 0 || Number(fdInterest) > 0 || Number(dividendIncome) > 0) && (
+              {(calculation?.capitalGains.totalTax > 0 || Number(stcgOther) > 0 || Number(fdInterest) > 0 || Number(dividendIncome) > 0 || Number(savingsInterest) > 0) && (
                 <Card className="p-6 glass-card">
                   <h3 className="font-display font-semibold mb-4 flex items-center gap-2">
                     <BarChart3 className="h-5 w-5 text-amber-500" /> Investment Tax Breakdown
@@ -533,7 +542,7 @@ export default function TaxPlanner() {
                               <p className="text-xs text-muted-foreground">Stocks/MF held &lt; 1 year</p>
                             </td>
                             <td className="p-3 text-right">{fmt(calculation.capitalGains.stcgEquity)}</td>
-                            <td className="p-3 text-right"><Badge variant="outline" className="text-xs">15% Flat</Badge></td>
+                            <td className="p-3 text-right"><Badge variant="outline" className="text-xs">20% Flat</Badge></td>
                             <td className="p-3 text-right font-semibold text-destructive">{fmt(calculation.capitalGains.stcgEquityTax)}</td>
                           </tr>
                         )}
@@ -552,10 +561,10 @@ export default function TaxPlanner() {
                           <tr className="border-b border-border/50 hover:bg-muted/30">
                             <td className="p-3">
                               <p className="font-medium">LTCG — Equity</p>
-                              <p className="text-xs text-muted-foreground">₹1L exemption applied · Taxable: {fmt(calculation.capitalGains.ltcgEquityTaxable)}</p>
+                              <p className="text-xs text-muted-foreground">₹1.25L exemption applied · Taxable: {fmt(calculation.capitalGains.ltcgEquityTaxable)}</p>
                             </td>
                             <td className="p-3 text-right">{fmt(calculation.capitalGains.ltcgEquity)}</td>
-                            <td className="p-3 text-right"><Badge variant="outline" className="text-xs">10% &gt; ₹1L</Badge></td>
+                            <td className="p-3 text-right"><Badge variant="outline" className="text-xs">12.5% &gt; ₹1.25L</Badge></td>
                             <td className="p-3 text-right font-semibold text-destructive">{fmt(calculation.capitalGains.ltcgEquityTax)}</td>
                           </tr>
                         )}
@@ -563,10 +572,10 @@ export default function TaxPlanner() {
                           <tr className="border-b border-border/50 hover:bg-muted/30">
                             <td className="p-3">
                               <p className="font-medium">LTCG — Other</p>
-                              <p className="text-xs text-muted-foreground">Debt/Gold/Property with indexation</p>
+                              <p className="text-xs text-muted-foreground">Debt/Gold/Property (without indexation)</p>
                             </td>
                             <td className="p-3 text-right">{fmt(calculation.capitalGains.ltcgOther)}</td>
-                            <td className="p-3 text-right"><Badge variant="outline" className="text-xs">20% Indexed</Badge></td>
+                            <td className="p-3 text-right"><Badge variant="outline" className="text-xs">12.5% Flat</Badge></td>
                             <td className="p-3 text-right font-semibold text-destructive">{fmt(calculation.capitalGains.ltcgOtherTax)}</td>
                           </tr>
                         )}
@@ -621,7 +630,7 @@ export default function TaxPlanner() {
               <div className="p-4 bg-muted/30 rounded-xl border border-dashed flex items-start gap-3">
                 <Info className="h-5 w-5 text-primary shrink-0 mt-0.5" />
                 <p className="text-xs text-muted-foreground leading-relaxed">
-                  <strong>Tax Disclaimer:</strong> This calculation is based on standard slabs and rates for FY 2024-25 (AY 2025-26). Capital gains tax rates: STCG Equity @ 15%, LTCG Equity @ 10% above ₹1L, LTCG Other @ 20% with indexation. FD interest and dividends are taxed at slab rates. It does not account for surcharge (income &gt; 50L), Section 54 exemptions on property, or grandfathering provisions. Please consult a CA for official filings.
+                  <strong>Tax Disclaimer:</strong> This calculation is based on standard slabs and rates for FY 2024-25 (AY 2025-26) after the July 2024 Budget. Capital gains tax rates: STCG Equity @ 20%, LTCG Equity @ 12.5% above ₹1.25L, LTCG Other @ 12.5% without indexation. FD interest and dividends are taxed at slab rates. It does not account for surcharge (income &gt; 50L), Section 54 exemptions on property, or grandfathering provisions. Please consult a CA for official filings.
                 </p>
               </div>
             </motion.div>

@@ -35,9 +35,10 @@ let currentKeyIndex = 0;
  * 
  * @param {string} prompt - The prompt to send to the model
  * @param {string} modelName - The Gemini model to use (defaults to GEMINI_MODEL env or 'gemini-3.5-flash-lite')
+ * @param {string} [systemInstruction] - Optional system instruction to enforce role/scope
  * @returns {Promise<string>} - The AI-generated response text
  */
-export async function generateWithRotation(prompt, modelName) {
+export async function generateWithRotation(prompt, modelName, systemInstruction) {
   const resolvedModel = modelName || process.env.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL;
   const keys = getApiKeys();
 
@@ -56,7 +57,10 @@ export async function generateWithRotation(prompt, modelName) {
       console.log(`[Gemini] Using API key #${keyIndex + 1} of ${keys.length} (starts with: ${apiKey.substring(0, 8)}...)`);
 
       const genAI = new GoogleGenerativeAI(apiKey);
-      const model = genAI.getGenerativeModel({ model: resolvedModel });
+      const modelConfig = systemInstruction
+        ? { model: resolvedModel, systemInstruction }
+        : { model: resolvedModel };
+      const model = genAI.getGenerativeModel(modelConfig);
       const result = await model.generateContent(prompt);
       const responseText = result.response.text();
 

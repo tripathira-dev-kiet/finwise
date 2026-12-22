@@ -53,7 +53,32 @@ app.use(cors({
 }));
 app.use(express.json());
 
+// Database Connection Helper
+const MONGO_URI = process.env.MONGO_URI || 'mongodb://localhost:27017/finwiseai';
+
+let isConnected = false;
+const connectDB = async () => {
+  if (isConnected || mongoose.connection.readyState >= 1) {
+    isConnected = true;
+    return;
+  }
+  await mongoose.connect(MONGO_URI);
+  isConnected = true;
+  console.log('Connected to MongoDB Successfully');
+};
+
 app.get('/health', (req, res) => res.status(200).send('OK'));
+
+// Ensure DB is connected before handling API routes (important for Vercel serverless)
+app.use(async (req, res, next) => {
+  try {
+    await connectDB();
+    next();
+  } catch (err) {
+    console.error('Failed to connect to MongoDB', err);
+    res.status(500).json({ error: 'Database connection failed' });
+  }
+});
 
 // Routes
 app.use('/api/auth', authRoutes);
@@ -68,16 +93,16 @@ app.use('/api', portfolioRoutes);
 app.use('/api/debts', debtRoutes);
 
 
-// Database Connection & Server Start
-const MONGO_URI = process.env.MONGO_URI || 'mongodb://localhost:27017/finwiseai';
-
-mongoose.connect(MONGO_URI)
-  .then(() => {
-    console.log('Connected to MongoDB Successfully');
-    app.listen(PORT, () => {
-      console.log(`Server is running on port ${PORT}`);
+if (!process.env.VERCEL) {
+  connectDB()
+    .then(() => {
+      app.listen(PORT, () => {
+        console.log(`Server is running on port ${PORT}`);
+      });
+    })
+    .catch((err) => {
+      console.error('Failed to connect to MongoDB', err);
     });
-  })
-  .catch((err) => {
-    console.error('Failed to connect to MongoDB', err);
-  });
+}
+
+export default app;
