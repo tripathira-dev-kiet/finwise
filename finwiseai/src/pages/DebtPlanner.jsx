@@ -1,7 +1,7 @@
 import { useState, useMemo } from "react";
 import { Card } from "@/components/ui/card";
 import { MetricCard } from "@/components/MetricCard";
-import { CreditCard, TrendingDown, Plus, Trash2, Brain, Loader2, Info, AlertTriangle, Target, ChevronDown, ChevronUp } from "lucide-react";
+import { CreditCard, TrendingDown, Plus, Trash2, Brain, Loader2, Info, AlertTriangle, Target, Pencil, Banknote } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Progress } from "@/components/ui/progress";
 import { Badge } from "@/components/ui/badge";
@@ -18,6 +18,7 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
 import ReactMarkdown from "react-markdown";
+import { WhatIfSurplusCard } from "@/components/WhatIfSurplusCard";
 
 const API_URL = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
 const container = { hidden: { opacity: 0 }, show: { opacity: 1, transition: { staggerChildren: 0.08 } } };
@@ -56,31 +57,58 @@ function calcMonthlyInterest(debt) {
   return (debt.remainingAmount * debt.interestRate / 100) / 12;
 }
 
-// Estimate months to payoff given remaining, rate, and monthly payment
-function estimateMonthsToPayoff(remaining, annualRate, monthlyPayment) {
-  if (monthlyPayment <= 0 || remaining <= 0) return Infinity;
+// Estimate months and total interest to payoff given remaining, rate, and monthly payment
+function simulateLoanPayoff(remaining, annualRate, monthlyPayment) {
+  if (remaining <= 0) return { months: 0, interest: 0 };
+  if (monthlyPayment <= 0) return { months: Infinity, interest: Infinity };
   const monthlyRate = annualRate / 12 / 100;
-  if (monthlyRate === 0) return Math.ceil(remaining / monthlyPayment);
-  const interestPerMonth = remaining * monthlyRate;
-  if (monthlyPayment <= interestPerMonth) return Infinity; // Never pays off
-  const months = Math.log(monthlyPayment / (monthlyPayment - remaining * monthlyRate)) / Math.log(1 + monthlyRate);
-  return Math.ceil(months);
+  let bal = remaining;
+  let months = 0;
+  let totalInterest = 0;
+  while (bal > 0.01 && months < 600) {
+    const interest = bal * monthlyRate;
+    if (monthlyPayment <= interest) return { months: Infinity, interest: Infinity };
+    totalInterest += interest;
+    bal = bal + interest - monthlyPayment;
+    months++;
+  }
+  return { months, interest: totalInterest };
 }
+
+function estimateMonthsToPayoff(remaining, annualRate, monthlyPayment) {
+  return simulateLoanPayoff(remaining, annualRate, monthlyPayment).months;
+}
+
+// Validate debt name: reject empty or numeric-only junk names (e.g. "5000")
+function validateLoanName(name) {
+  const trimmed = (name || "").trim();
+  if (!trimmed) return "Please enter a loan or debt name.";
+  if (!/[a-zA-Z]/.test(trimmed)) return "Please enter a descriptive loan name (not just numbers like \"5000\").";
+  if (trimmed.length < 2) return "Loan name must be at least 2 characters.";
+  return "";
+}
+
+const emptyForm = {
+  name: "", category: "other", principalAmount: "",
+  remainingAmount: "", interestRate: "", interestType: "reducing_balance",
+  emiAmount: "", reason: "", dueDate: "",
+};
 
 export default function DebtPlanner() {
   const { user } = useAuth();
   const queryClient = useQueryClient();
   const [addOpen, setAddOpen] = useState(false);
+  const [editingDebt, setEditingDebt] = useState(null);
+  const [extraPaymentDebt, setExtraPaymentDebt] = useState(null);
+  const [extraAmount, setExtraAmount] = useState("");
+  const [strategy, setStrategy] = useState("avalanche"); // "avalanche" | "snowball"
+  const [nameError, setNameError] = useState("");
   const [aiAdvice, setAiAdvice] = useState(null);
   const [aiLoading, setAiLoading] = useState(false);
   const [showAdvice, setShowAdvice] = useState(false);
 
   // Form state
-  const [form, setForm] = useState({
-    name: "", category: "other", principalAmount: "",
-    remainingAmount: "", interestRate: "", interestType: "reducing_balance",
-    emiAmount: "", reason: "", dueDate: "",
-  });
+  const [form, setForm] = useState(emptyForm);
 
   // Fetch debts
   const { data: debts = [], isLoading } = useQuery({
@@ -100,7 +128,7 @@ export default function DebtPlanner() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           uid: user.uid,
-          name: form.name,
+          name: form.name.trim(),
           category: form.category,
           principalAmount: Number(form.principalAmount),
           remainingAmount: Number(form.remainingAmount || form.principalAmount),
@@ -117,10 +145,28 @@ export default function DebtPlanner() {
     onSuccess: () => {
       queryClient.invalidateQueries(["debts"]);
       setAddOpen(false);
-      setForm({ name: "", category: "other", principalAmount: "", remainingAmount: "", interestRate: "", interestType: "reducing_balance", emiAmount: "", reason: "", dueDate: "" });
+      setForm(emptyForm);
+      setNameError("");
       toast.success("Debt added successfully!");
     },
     onError: () => toast.error("Failed to add debt"),
+  });
+
+  // Update debt (Edit or Extra Payment)
+  const updateDebt = useMutation({
+    mutationFn: async ({ id, payload }) => {
+      const r = await fetch(`${API_URL}/api/debts/${id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!r.ok) throw new Error("Failed to update debt");
+      return r.json();
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries(["debts"]);
+    },
+    onError: () => toast.error("Failed to update debt"),
   });
 
   // Delete debt
@@ -133,6 +179,95 @@ export default function DebtPlanner() {
       toast.success("Debt removed");
     },
   });
+
+  // Open Edit Modal
+  const openEdit = (d) => {
+    setEditingDebt(d);
+    setNameError("");
+    setForm({
+      name: d.name || "",
+      category: d.category || "other",
+      principalAmount: String(d.principalAmount ?? ""),
+      remainingAmount: String(d.remainingAmount ?? ""),
+      interestRate: String(d.interestRate ?? ""),
+      interestType: d.interestType || "reducing_balance",
+      emiAmount: String(d.emiAmount ?? ""),
+      reason: d.reason || "",
+      dueDate: d.dueDate ? new Date(d.dueDate).toISOString().split("T")[0] : "",
+    });
+  };
+
+  // Handle Add / Edit submit with name validation
+  const handleDebtSubmit = (e) => {
+    e.preventDefault();
+    const err = validateLoanName(form.name);
+    if (err) {
+      setNameError(err);
+      return;
+    }
+    setNameError("");
+
+    if (editingDebt) {
+      updateDebt.mutate(
+        {
+          id: editingDebt._id,
+          payload: {
+            name: form.name.trim(),
+            category: form.category,
+            principalAmount: Number(form.principalAmount),
+            remainingAmount: Number(form.remainingAmount || form.principalAmount),
+            interestRate: Number(form.interestRate),
+            interestType: form.interestType,
+            emiAmount: Number(form.emiAmount) || 0,
+            reason: form.reason,
+            dueDate: form.dueDate || undefined,
+          },
+        },
+        {
+          onSuccess: () => {
+            setEditingDebt(null);
+            setForm(emptyForm);
+            toast.success("Debt updated!");
+          },
+        }
+      );
+    } else {
+      addDebt.mutate();
+    }
+  };
+
+  // Live preview for extra payment modal
+  const extraPaymentPreview = useMemo(() => {
+    if (!extraPaymentDebt) return null;
+    const lump = Math.max(0, Number(extraAmount) || 0);
+    const newRemaining = Math.max(0, extraPaymentDebt.remainingAmount - lump);
+    const before = simulateLoanPayoff(extraPaymentDebt.remainingAmount, extraPaymentDebt.interestRate, extraPaymentDebt.emiAmount);
+    const after = simulateLoanPayoff(newRemaining, extraPaymentDebt.interestRate, extraPaymentDebt.emiAmount);
+    const monthsSaved = before.months !== Infinity && after.months !== Infinity ? Math.max(0, before.months - after.months) : null;
+    const interestSaved = before.interest !== Infinity && after.interest !== Infinity ? Math.max(0, before.interest - after.interest) : null;
+    return { lump, newRemaining, monthsSaved, interestSaved, paidOff: newRemaining === 0 && lump > 0 };
+  }, [extraPaymentDebt, extraAmount]);
+
+  const handleApplyExtraPayment = () => {
+    if (!extraPaymentDebt || !extraPaymentPreview || extraPaymentPreview.lump <= 0) {
+      toast.error("Enter a valid payment amount");
+      return;
+    }
+    updateDebt.mutate(
+      { id: extraPaymentDebt._id, payload: { remainingAmount: extraPaymentPreview.newRemaining } },
+      {
+        onSuccess: () => {
+          const msg = extraPaymentPreview.paidOff
+            ? `${extraPaymentDebt.name} fully paid off!`
+            : `Logged ${fmt(extraPaymentPreview.lump)} payment` +
+              (extraPaymentPreview.monthsSaved > 0 ? ` — saved ~${extraPaymentPreview.monthsSaved} mo!` : "!");
+          toast.success(msg);
+          setExtraPaymentDebt(null);
+          setExtraAmount("");
+        },
+      }
+    );
+  };
 
   // AI Advice
   const fetchAIAdvice = async () => {
@@ -147,13 +282,22 @@ export default function DebtPlanner() {
       const data = await r.json();
       if (data.error) throw new Error(data.error);
       setAiAdvice(data.response);
-    } catch (err) {
-      setAiAdvice("❌ Failed to get AI advice. Please check your Groq API key configuration.");
+    } catch {
+      setAiAdvice("❌ Failed to get AI advice. Please check your Gemini API key configuration.");
       toast.error("Failed to get AI advice");
     } finally {
       setAiLoading(false);
     }
   };
+
+  // Ordered debts based on selected strategy
+  const orderedDebts = useMemo(() => {
+    const list = [...debts];
+    if (strategy === "snowball") {
+      return list.sort((a, b) => a.remainingAmount - b.remainingAmount);
+    }
+    return list.sort((a, b) => b.interestRate - a.interestRate);
+  }, [debts, strategy]);
 
   // Computed stats
   const stats = useMemo(() => {
@@ -161,11 +305,9 @@ export default function DebtPlanner() {
     const totalEMI = debts.reduce((s, d) => s + d.emiAmount, 0);
     const totalMonthlyInterest = debts.reduce((s, d) => s + calcMonthlyInterest(d), 0);
 
-    // Highest interest debt
     const sorted = [...debts].sort((a, b) => b.interestRate - a.interestRate);
     const highestRateDebt = sorted[0] || null;
 
-    // Estimate longest payoff
     let maxMonths = 0;
     debts.forEach(d => {
       const m = estimateMonthsToPayoff(d.remainingAmount, d.interestRate, d.emiAmount);
@@ -179,7 +321,7 @@ export default function DebtPlanner() {
     return { totalDebt, totalEMI, totalMonthlyInterest, highestRateDebt, debtFreeDate, maxMonths };
   }, [debts]);
 
-  const fmt = (v) => `₹${Math.round(v).toLocaleString("en-IN")}`;
+  const fmt = (v) => `₹${Math.round(Number(v) || 0).toLocaleString("en-IN")}`;
 
   if (!user) return null;
 
@@ -190,8 +332,8 @@ export default function DebtPlanner() {
           <h1 className="text-2xl font-bold font-display">Debt Planner</h1>
           <p className="text-muted-foreground text-sm mt-1">Track, manage, and strategize your debt payoff journey</p>
         </div>
-        <div className="flex gap-2">
-          <Button onClick={() => setAddOpen(true)} className="gap-2">
+        <div className="flex flex-wrap gap-2">
+          <Button onClick={() => { setForm(emptyForm); setNameError(""); setAddOpen(true); }} className="gap-2">
             <Plus className="h-4 w-4" /> Add Debt
           </Button>
           {debts.length > 0 && (
@@ -219,7 +361,7 @@ export default function DebtPlanner() {
             <p className="text-sm text-muted-foreground mt-1 max-w-md mx-auto">
               Add your loans, credit card debts, and other liabilities to get AI-powered payoff strategies.
             </p>
-            <Button onClick={() => setAddOpen(true)} className="mt-4 gap-2">
+            <Button onClick={() => { setForm(emptyForm); setNameError(""); setAddOpen(true); }} className="mt-4 gap-2">
               <Plus className="h-4 w-4" /> Add Your First Debt
             </Button>
           </Card>
@@ -230,25 +372,61 @@ export default function DebtPlanner() {
       {debts.length > 0 && (
         <motion.div variants={item}>
           <Card className="p-5 glass-card">
-            <h3 className="font-display font-semibold mb-4 flex items-center gap-2">
-              <CreditCard className="h-4 w-4 text-primary" /> Active Debts
-            </h3>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+              <h3 className="font-display font-semibold flex items-center gap-2">
+                <CreditCard className="h-4 w-4 text-primary" /> Active Debts
+              </h3>
+              {debts.length > 1 && (
+                <div className="inline-flex rounded-lg bg-muted p-1 border border-border/50 self-start sm:self-auto">
+                  <button
+                    type="button"
+                    onClick={() => setStrategy("avalanche")}
+                    className={`px-2.5 py-1 rounded-md text-xs font-medium transition-all ${
+                      strategy === "avalanche" ? "bg-primary text-primary-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    Avalanche (Highest Rate)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setStrategy("snowball")}
+                    className={`px-2.5 py-1 rounded-md text-xs font-medium transition-all ${
+                      strategy === "snowball" ? "bg-primary text-primary-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    Snowball (Smallest Balance)
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {debts.length > 1 && (
+              <p className="text-xs text-muted-foreground mb-4">
+                {strategy === "avalanche"
+                  ? "Avalanche order: Pay off the highest interest rate loan first to minimize total interest cost."
+                  : "Snowball order: Pay off the smallest balance first for quick wins and momentum."}
+              </p>
+            )}
+
             <div className="space-y-4">
-              {[...debts].sort((a, b) => b.interestRate - a.interestRate).map((d) => {
+              {orderedDebts.map((d, idx) => {
                 const catInfo = getCategoryInfo(d.category);
                 const monthlyInterest = calcMonthlyInterest(d);
-                const paidPct = d.principalAmount > 0 ? ((d.principalAmount - d.remainingAmount) / d.principalAmount) * 100 : 0;
+                const paidPct = d.principalAmount > 0 ? Math.min(100, Math.max(0, ((d.principalAmount - d.remainingAmount) / d.principalAmount) * 100)) : 0;
                 const monthsLeft = estimateMonthsToPayoff(d.remainingAmount, d.interestRate, d.emiAmount);
                 const isDangerous = d.interestRate > 20;
 
                 return (
-                  <div key={d._id} className={`p-4 rounded-xl border transition-all hover:shadow-sm ${isDangerous ? "border-red-500/30 bg-red-500/5" : "border-border/50"}`}>
-                    <div className="flex items-start justify-between mb-3">
-                      <div className="flex items-center gap-3">
-                        <span className="text-2xl">{catInfo.icon}</span>
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <h4 className="font-semibold">{d.name}</h4>
+                  <div key={d._id} className={`p-4 rounded-xl border transition-all hover:shadow-sm ${isDangerous ? "border-red-500/30 bg-red-500/5" : idx === 0 && debts.length > 1 ? "border-primary/40 bg-primary/[0.02]" : "border-border/50"}`}>
+                    <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 mb-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span className="text-2xl shrink-0">{catInfo.icon}</span>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <h4 className="font-semibold truncate">{d.name}</h4>
+                            {idx === 0 && debts.length > 1 && (
+                              <Badge className="text-[10px] py-0">#1 Priority</Badge>
+                            )}
                             {isDangerous && (
                               <Badge variant="destructive" className="text-[10px] gap-1">
                                 <AlertTriangle className="h-2.5 w-2.5" /> High Interest
@@ -263,28 +441,25 @@ export default function DebtPlanner() {
                           )}
                         </div>
                       </div>
-                      <div className="flex items-center gap-2">
-                        <div className="text-right">
+                      <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
+                        <div className="text-left sm:text-right">
                           <p className="text-lg font-bold font-display">{fmt(d.remainingAmount)}</p>
                           <p className="text-[10px] text-muted-foreground">of {fmt(d.principalAmount)}</p>
                         </div>
-                        <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive hover:text-destructive/80" onClick={() => deleteDebt.mutate(d._id)}>
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </Button>
                       </div>
                     </div>
 
                     {/* Progress */}
                     <div className="space-y-1 mb-3">
                       <div className="flex justify-between text-xs text-muted-foreground">
-                        <span>Paid: {fmt(d.principalAmount - d.remainingAmount)}</span>
+                        <span>Paid: {fmt(Math.max(0, d.principalAmount - d.remainingAmount))}</span>
                         <span>{paidPct.toFixed(0)}% done</span>
                       </div>
                       <Progress value={paidPct} className="h-2" />
                     </div>
 
                     {/* Key Metrics */}
-                    <div className="grid grid-cols-3 gap-3">
+                    <div className="grid grid-cols-3 gap-2 sm:gap-3">
                       <div className="p-2 rounded-lg bg-muted/30">
                         <p className="text-[10px] text-muted-foreground uppercase tracking-wider">EMI/Payment</p>
                         <p className="font-semibold text-sm">{d.emiAmount > 0 ? fmt(d.emiAmount) : "—"}</p>
@@ -295,7 +470,7 @@ export default function DebtPlanner() {
                       </div>
                       <div className="p-2 rounded-lg bg-muted/30">
                         <p className="text-[10px] text-muted-foreground uppercase tracking-wider">Months Left</p>
-                        <p className="font-semibold text-sm">{monthsLeft < 600 ? monthsLeft : "∞"}</p>
+                        <p className="font-semibold text-sm">{monthsLeft === 0 ? "Paid" : monthsLeft < 600 ? monthsLeft : "∞"}</p>
                       </div>
                     </div>
 
@@ -308,6 +483,27 @@ export default function DebtPlanner() {
                         </p>
                       </div>
                     )}
+
+                    {/* Action Row */}
+                    <div className="mt-3 pt-3 border-t border-border/50 flex flex-wrap items-center justify-between gap-2">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="h-8 text-xs gap-1.5 border-primary/30 text-primary hover:bg-primary/10"
+                        onClick={() => { setExtraPaymentDebt(d); setExtraAmount("5000"); }}
+                        disabled={d.remainingAmount <= 0}
+                      >
+                        <Banknote className="h-3.5 w-3.5" /> Log Extra Payment
+                      </Button>
+                      <div className="flex items-center gap-1">
+                        <Button variant="ghost" size="sm" className="h-8 text-xs gap-1" onClick={() => openEdit(d)}>
+                          <Pencil className="h-3 w-3" /> Edit
+                        </Button>
+                        <Button variant="ghost" size="icon" className="h-8 w-8 text-destructive hover:text-destructive/80" onClick={() => deleteDebt.mutate(d._id)} aria-label={`Delete ${d.name}`}>
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      </div>
+                    </div>
                   </div>
                 );
               })}
@@ -315,6 +511,11 @@ export default function DebtPlanner() {
           </Card>
         </motion.div>
       )}
+
+      {/* What-If Surplus Helper */}
+      <motion.div variants={item}>
+        <WhatIfSurplusCard currentPage="debt" />
+      </motion.div>
 
       {/* AI Advice Section */}
       <AnimatePresence>
@@ -333,7 +534,7 @@ export default function DebtPlanner() {
                   </div>
                   <div>
                     <h3 className="font-display font-semibold">AI Debt Payoff Strategy</h3>
-                    <p className="text-xs text-muted-foreground">Personalized analysis based on your actual debts & income</p>
+                    <p className="text-xs text-muted-foreground">Personalized analysis based on your actual debts &amp; income</p>
                   </div>
                 </div>
                 <div className="flex gap-2">
@@ -377,25 +578,39 @@ export default function DebtPlanner() {
         </motion.div>
       )}
 
-      {/* Add Debt Dialog */}
-      <Dialog open={addOpen} onOpenChange={setAddOpen}>
+      {/* Add / Edit Debt Dialog */}
+      <Dialog open={addOpen || !!editingDebt} onOpenChange={(open) => { if (!open) { setAddOpen(false); setEditingDebt(null); setNameError(""); } }}>
         <DialogContent className="sm:max-w-[520px] max-h-[90vh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>Add New Debt</DialogTitle>
+            <DialogTitle>{editingDebt ? "Edit Debt" : "Add New Debt"}</DialogTitle>
             <DialogDescription>Enter the details of your loan or debt obligation</DialogDescription>
           </DialogHeader>
-          <form onSubmit={(e) => { e.preventDefault(); addDebt.mutate(); }} className="grid gap-4 py-4">
+          <form onSubmit={handleDebtSubmit} className="grid gap-4 py-4">
             <div className="grid gap-2">
               <Label>Debt Name *</Label>
-              <Input value={form.name} onChange={(e) => setForm({...form, name: e.target.value})} placeholder="e.g. SBI Education Loan" required />
+              <Input
+                value={form.name}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setForm({ ...form, name: val });
+                  if (nameError) setNameError(validateLoanName(val));
+                }}
+                placeholder="e.g. SBI Education Loan"
+                className={nameError ? "border-destructive focus-visible:ring-destructive" : ""}
+                required
+              />
+              {nameError && (
+                <p className="text-xs text-destructive flex items-center gap-1">
+                  <AlertTriangle className="h-3 w-3 shrink-0" /> {nameError}
+                </p>
+              )}
             </div>
 
             <div className="grid grid-cols-2 gap-4">
               <div className="grid gap-2">
                 <Label>Category</Label>
                 <Select value={form.category} onValueChange={(v) => {
-                  const newForm = {...form, category: v};
-                  // Auto-set interest type for credit cards
+                  const newForm = { ...form, category: v };
                   if (v === "credit_card") newForm.interestType = "compound_daily";
                   setForm(newForm);
                 }}>
@@ -409,7 +624,7 @@ export default function DebtPlanner() {
               </div>
               <div className="grid gap-2">
                 <Label>Interest Type</Label>
-                <Select value={form.interestType} onValueChange={(v) => setForm({...form, interestType: v})}>
+                <Select value={form.interestType} onValueChange={(v) => setForm({ ...form, interestType: v })}>
                   <SelectTrigger><SelectValue /></SelectTrigger>
                   <SelectContent>
                     {INTEREST_TYPES.map(t => (
@@ -423,11 +638,11 @@ export default function DebtPlanner() {
             <div className="grid grid-cols-2 gap-4">
               <div className="grid gap-2">
                 <Label>Principal Amount (₹) *</Label>
-                <Input type="number" value={form.principalAmount} onChange={(e) => setForm({...form, principalAmount: e.target.value})} placeholder="Original amount" required />
+                <Input type="number" value={form.principalAmount} onChange={(e) => setForm({ ...form, principalAmount: e.target.value })} placeholder="Original amount" required />
               </div>
               <div className="grid gap-2">
                 <Label>Remaining Amount (₹) *</Label>
-                <Input type="number" value={form.remainingAmount} onChange={(e) => setForm({...form, remainingAmount: e.target.value})} placeholder="Current outstanding" />
+                <Input type="number" value={form.remainingAmount} onChange={(e) => setForm({ ...form, remainingAmount: e.target.value })} placeholder="Current outstanding" />
                 <p className="text-[10px] text-muted-foreground">Leave blank to use principal</p>
               </div>
             </div>
@@ -435,22 +650,22 @@ export default function DebtPlanner() {
             <div className="grid grid-cols-2 gap-4">
               <div className="grid gap-2">
                 <Label>Interest Rate (% p.a.) *</Label>
-                <Input type="number" step="0.01" value={form.interestRate} onChange={(e) => setForm({...form, interestRate: e.target.value})} placeholder="e.g. 8.5" required />
+                <Input type="number" step="0.01" value={form.interestRate} onChange={(e) => setForm({ ...form, interestRate: e.target.value })} placeholder="e.g. 8.5" required />
               </div>
               <div className="grid gap-2">
                 <Label>Monthly EMI/Payment (₹)</Label>
-                <Input type="number" value={form.emiAmount} onChange={(e) => setForm({...form, emiAmount: e.target.value})} placeholder="e.g. 5000" />
+                <Input type="number" value={form.emiAmount} onChange={(e) => setForm({ ...form, emiAmount: e.target.value })} placeholder="e.g. 5000" />
               </div>
             </div>
 
             <div className="grid gap-2">
               <Label>Reason / Purpose</Label>
-              <Input value={form.reason} onChange={(e) => setForm({...form, reason: e.target.value})} placeholder="e.g. College fees, Medical emergency, Shopping" />
+              <Input value={form.reason} onChange={(e) => setForm({ ...form, reason: e.target.value })} placeholder="e.g. College fees, Medical emergency, Shopping" />
             </div>
 
             <div className="grid gap-2">
               <Label>Expected Payoff Date</Label>
-              <Input type="date" value={form.dueDate} onChange={(e) => setForm({...form, dueDate: e.target.value})} />
+              <Input type="date" value={form.dueDate} onChange={(e) => setForm({ ...form, dueDate: e.target.value })} />
             </div>
 
             {form.principalAmount && form.interestRate && (
@@ -467,11 +682,14 @@ export default function DebtPlanner() {
                 {form.emiAmount && Number(form.emiAmount) > 0 && (
                   <p className="text-xs text-muted-foreground mt-1">
                     Estimated payoff: <strong className="text-foreground">
-                      ~{estimateMonthsToPayoff(
-                        Number(form.remainingAmount || form.principalAmount),
-                        Number(form.interestRate),
-                        Number(form.emiAmount)
-                      )} months
+                      {(() => {
+                        const m = estimateMonthsToPayoff(
+                          Number(form.remainingAmount || form.principalAmount),
+                          Number(form.interestRate),
+                          Number(form.emiAmount)
+                        );
+                        return m < 600 ? `~${m} months` : "Increase EMI above monthly interest";
+                      })()}
                     </strong>
                   </p>
                 )}
@@ -479,11 +697,71 @@ export default function DebtPlanner() {
             )}
 
             <DialogFooter>
-              <Button type="submit" disabled={addDebt.isPending}>
-                {addDebt.isPending ? "Adding..." : "Add Debt"}
+              <Button type="submit" disabled={addDebt.isPending || updateDebt.isPending}>
+                {editingDebt ? (updateDebt.isPending ? "Saving..." : "Save Changes") : (addDebt.isPending ? "Adding..." : "Add Debt")}
               </Button>
             </DialogFooter>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Log Extra Payment Dialog */}
+      <Dialog open={!!extraPaymentDebt} onOpenChange={(open) => { if (!open) setExtraPaymentDebt(null); }}>
+        <DialogContent className="sm:max-w-[430px]">
+          <DialogHeader>
+            <DialogTitle>Log Extra Payment</DialogTitle>
+            <DialogDescription>
+              Make a lump-sum payment toward <strong>{extraPaymentDebt?.name}</strong> (current balance: {fmt(extraPaymentDebt?.remainingAmount || 0)}).
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 py-2">
+            <div className="grid gap-2">
+              <Label htmlFor="extra-payment">Payment Amount (₹)</Label>
+              <Input
+                id="extra-payment"
+                type="number"
+                min="1"
+                placeholder="e.g. 5000"
+                value={extraAmount}
+                onChange={(e) => setExtraAmount(e.target.value)}
+              />
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {[2000, 5000, 10000, 25000].map((preset) => (
+                <Button key={preset} type="button" variant="outline" size="sm" className="h-7 text-xs" onClick={() => setExtraAmount(String(preset))}>
+                  +{fmt(preset)}
+                </Button>
+              ))}
+            </div>
+
+            {extraPaymentPreview && extraPaymentPreview.lump > 0 && (
+              <div className="p-3.5 rounded-xl bg-primary/5 border border-primary/20 space-y-1.5 text-xs">
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">New Remaining Balance</span>
+                  <strong className="text-foreground">{fmt(extraPaymentPreview.newRemaining)}</strong>
+                </div>
+                {extraPaymentPreview.monthsSaved !== null && (
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">Months Saved</span>
+                    <strong className="text-success">
+                      {extraPaymentPreview.paidOff ? "Paid off immediately!" : `${extraPaymentPreview.monthsSaved} months`}
+                    </strong>
+                  </div>
+                )}
+                {extraPaymentPreview.interestSaved !== null && (
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">Estimated Interest Saved</span>
+                    <strong className="text-success">{fmt(extraPaymentPreview.interestSaved)}</strong>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+          <DialogFooter>
+            <Button onClick={handleApplyExtraPayment} disabled={updateDebt.isPending}>
+              {updateDebt.isPending ? "Applying..." : "Confirm Payment"}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </motion.div>

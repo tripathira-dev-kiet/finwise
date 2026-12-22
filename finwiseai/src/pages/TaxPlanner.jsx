@@ -1,7 +1,7 @@
 import { useState, useMemo } from "react";
 import { Card } from "@/components/ui/card";
 import { MetricCard } from "@/components/MetricCard";
-import { Calculator, IndianRupee, Info, Plus, TrendingUp, Landmark, Briefcase, BarChart3, ChevronDown, ChevronUp } from "lucide-react";
+import { Calculator, IndianRupee, Info, Plus, TrendingUp, Landmark, Briefcase, BarChart3, ChevronDown, ChevronUp, Sparkles } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Progress } from "@/components/ui/progress";
 import { Badge } from "@/components/ui/badge";
@@ -16,13 +16,22 @@ const API_URL = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
 const container = { hidden: { opacity: 0 }, show: { opacity: 1, transition: { staggerChildren: 0.08 } } };
 const item = { hidden: { opacity: 0, y: 10 }, show: { opacity: 1, y: 0 } };
 
-// --- Tax Slab Constants (FY 2024-25 / AY 2025-26) ---
-const NEW_SLABS = [
+// --- Tax Slab Constants ---
+const NEW_SLABS_FY2425 = [
   { limit: 300000, rate: 0 },
   { limit: 700000, rate: 0.05 },
   { limit: 1000000, rate: 0.10 },
   { limit: 1200000, rate: 0.15 },
   { limit: 1500000, rate: 0.20 },
+  { limit: Infinity, rate: 0.30 },
+];
+const NEW_SLABS_FY2526 = [
+  { limit: 400000, rate: 0 },
+  { limit: 800000, rate: 0.05 },
+  { limit: 1200000, rate: 0.10 },
+  { limit: 1600000, rate: 0.15 },
+  { limit: 2000000, rate: 0.20 },
+  { limit: 2400000, rate: 0.25 },
   { limit: Infinity, rate: 0.30 },
 ];
 const OLD_SLABS = [
@@ -31,6 +40,25 @@ const OLD_SLABS = [
   { limit: 1000000, rate: 0.20 },
   { limit: Infinity, rate: 0.30 },
 ];
+
+const FY_CONFIG = {
+  "2024-25": {
+    label: "FY 2024-25",
+    ay: "AY 2025-26",
+    newSlabs: NEW_SLABS_FY2425,
+    newRebateLimit: 700000,
+    stdDedNew: 75000,
+    note: "July 2024 Budget slabs · New Regime tax-free up to ₹7L taxable income (₹7.75L gross with ₹75K standard deduction).",
+  },
+  "2025-26": {
+    label: "FY 2025-26",
+    ay: "AY 2026-27",
+    newSlabs: NEW_SLABS_FY2526,
+    newRebateLimit: 1200000,
+    stdDedNew: 75000,
+    note: "Budget 2025 updated slabs · New Regime tax-free up to ₹12L taxable income (₹12.75L gross with ₹75K standard deduction).",
+  },
+};
 
 // --- Capital Gains Tax Rates (Updated as per July 2024 Budget, FY 2024-25) ---
 const STCG_EQUITY_RATE = 0.20;         // 20% for listed equity held < 1 year (Sec 111A)
@@ -96,6 +124,8 @@ function CollapsibleSection({ title, icon: Icon, iconColor, children, defaultOpe
 
 export default function TaxPlanner() {
   const { user } = useAuth();
+  const [financialYear, setFinancialYear] = useState("2025-26");
+  const fyConfig = FY_CONFIG[financialYear];
 
   // Fetch portfolio for ELSS & capital gains detection
   const { data: portfolio = [] } = useQuery({
@@ -216,12 +246,12 @@ export default function TaxPlanner() {
     const sec80TTADeduction = sec80TTA ? Math.min(10000, savInt) : 0;
 
     // === NEW REGIME ===
-    const stdDedNew = 75000;
+    const stdDedNew = fyConfig.stdDedNew;
     // New regime: salary + FD interest + savings interest + taxable rental + other + dividend + STCG other
     const grossNew = salaryIncome + fdInt + savInt + taxableRental + other + dividend + stcgOth;
     const taxableNew = Math.max(0, grossNew - stdDedNew);
-    let taxNew = calcSlabTax(taxableNew, NEW_SLABS);
-    if (taxableNew <= 700000) taxNew = 0; // 87A rebate
+    let taxNew = calcSlabTax(taxableNew, fyConfig.newSlabs);
+    if (taxableNew <= fyConfig.newRebateLimit) taxNew = 0; // 87A rebate
     // Add capital gains taxes (separate from slab)
     const totalTaxNew = taxNew + totalCapitalGainsTax;
     const cessNew = totalTaxNew * 0.04;
@@ -243,17 +273,49 @@ export default function TaxPlanner() {
     const cessOld = totalTaxOld * 0.04;
     const grandTotalOld = totalTaxOld + cessOld;
 
+    // === QUICK BREAK-EVEN HINT (Exact extra deduction for Old Regime to beat New) ===
+    const oldSlabTaxWithExtra = (extra) => {
+      const ti = Math.max(0, taxableOld - extra);
+      if (ti <= 500000) return 0;
+      return calcSlabTax(ti, OLD_SLABS);
+    };
+    let breakEvenExtra = 0;
+    let breakEvenPossible = true;
+    if (taxNew === 0 && taxOld === 0) {
+      breakEvenExtra = 0;
+      breakEvenPossible = true;
+    } else if (taxOld < taxNew) {
+      breakEvenExtra = 0;
+    } else if (taxNew === 0 && taxOld > 0) {
+      // Old regime would need to push taxable income down to <= ₹5,00,000 just to tie at ₹0 slab tax
+      breakEvenExtra = Math.max(0, Math.ceil((taxableOld - 500000) / 100) * 100);
+      breakEvenPossible = false;
+    } else {
+      // Find minimum extra deduction (rounded up to ₹100) where oldSlabTaxWithExtra < taxNew
+      let lo = 0;
+      let hi = Math.max(0, Math.ceil(taxableOld));
+      while (lo < hi) {
+        const mid = Math.floor((lo + hi) / 2);
+        if (oldSlabTaxWithExtra(mid) < taxNew) {
+          hi = mid;
+        } else {
+          lo = mid + 1;
+        }
+      }
+      breakEvenExtra = Math.ceil(lo / 100) * 100;
+    }
+
     // FD TDS estimate: 10% TDS if interest > ₹40,000
     const fdTDS = fdInt > 40000 ? fdInt * 0.10 : 0;
 
     // Marginal slab rates for reference
     const marginalOld = getMarginalRate(taxableOld, OLD_SLABS);
-    const marginalNew = getMarginalRate(taxableNew, NEW_SLABS);
+    const marginalNew = getMarginalRate(taxableNew, fyConfig.newSlabs);
 
     return {
       salary: salaryIncome,
       grossIncome: grossOld + stcgEq + ltcgEq + ltcgOth,
-      
+
       new: {
         taxable: taxableNew,
         slabTax: taxNew,
@@ -273,6 +335,14 @@ export default function TaxPlanner() {
         deductions: totalOldDeductions,
         marginalRate: marginalOld,
         sec80TTADeduction,
+      },
+
+      breakEven: {
+        extraNeeded: breakEvenExtra,
+        possibleToBeat: breakEvenPossible,
+        bothZero: taxNew === 0 && taxOld === 0,
+        oldAlreadyWins: taxOld < taxNew,
+        tieAtZero: taxNew === 0 && taxOld > 0,
       },
 
       // Capital gains breakdown
@@ -301,7 +371,7 @@ export default function TaxPlanner() {
       recommended: grandTotalNew <= grandTotalOld ? "New" : "Old",
       savings: Math.abs(grandTotalNew - grandTotalOld),
     };
-  }, [annualIncome, sec80C, sec80D, hra, otherDeductions, stcgEquity, stcgOther, ltcgEquity, ltcgOther, fdInterest, savingsInterest, rentalIncome, otherIncome, dividendIncome, sec80TTA]);
+  }, [annualIncome, sec80C, sec80D, hra, otherDeductions, stcgEquity, stcgOther, ltcgEquity, ltcgOther, fdInterest, savingsInterest, rentalIncome, otherIncome, dividendIncome, sec80TTA, fyConfig]);
 
   if (!user) return null;
 
@@ -316,11 +386,38 @@ export default function TaxPlanner() {
             Complete tax estimation including salary, investments &amp; capital gains
           </p>
         </div>
-        {calculation && (
-          <Badge className="py-1 px-3 text-sm gap-2 bg-success/10 text-success border-success/20">
-            Recommended: {calculation.recommended} Regime
-          </Badge>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-lg bg-muted p-1 border border-border/50">
+            {["2024-25", "2025-26"].map((fy) => (
+              <button
+                key={fy}
+                type="button"
+                onClick={() => setFinancialYear(fy)}
+                className={`px-3 py-1 rounded-md text-xs font-medium transition-all ${
+                  financialYear === fy
+                    ? "bg-primary text-primary-foreground shadow-sm"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                FY {fy}
+              </button>
+            ))}
+          </div>
+          {calculation && (
+            <Badge className="py-1 px-3 text-xs gap-2 bg-success/10 text-success border-success/20">
+              Recommended: {calculation.recommended} Regime
+            </Badge>
+          )}
+        </div>
+      </motion.div>
+
+      {/* FY Slab Note */}
+      <motion.div variants={item}>
+        <div className="px-4 py-2.5 rounded-xl bg-muted/40 border border-border/50 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+          <span className="text-muted-foreground">
+            <strong className="text-foreground">{fyConfig.label} ({fyConfig.ay}):</strong> {fyConfig.note}
+          </span>
+        </div>
       </motion.div>
 
       {annualIncome === 0 && !calculation ? (
@@ -334,6 +431,37 @@ export default function TaxPlanner() {
         </motion.div>
       ) : (
         <>
+          {/* Quick Break-Even Hint Banner */}
+          {calculation?.breakEven && (
+            <motion.div variants={item}>
+              <Card className="p-4 border-primary/25 bg-primary/5 flex items-start gap-3">
+                <div className="h-9 w-9 rounded-xl bg-primary/10 flex items-center justify-center shrink-0 mt-0.5">
+                  <Sparkles className="h-4 w-4 text-primary" />
+                </div>
+                <div className="text-xs sm:text-sm leading-relaxed">
+                  <p className="font-semibold text-foreground mb-0.5">Quick Break-Even Hint ({fyConfig.label})</p>
+                  {calculation.breakEven.bothZero ? (
+                    <p className="text-muted-foreground">
+                      Both regimes give <strong className="text-success">₹0 slab tax</strong> for your current income — pick whichever requires less paperwork (usually New Regime).
+                    </p>
+                  ) : calculation.breakEven.oldAlreadyWins ? (
+                    <p className="text-muted-foreground">
+                      <strong>Old Regime is already winning!</strong> Your deductions save you <strong className="text-success">{fmt(calculation.savings)}</strong> compared to New Regime.
+                    </p>
+                  ) : calculation.breakEven.tieAtZero ? (
+                    <p className="text-muted-foreground">
+                      New Regime gives <strong className="text-success">₹0 slab tax</strong>. You would need <strong className="text-foreground">{fmt(calculation.breakEven.extraNeeded)}</strong> in extra deductions (80C/80D/HRA) just to match ₹0 in Old Regime.
+                    </p>
+                  ) : (
+                    <p className="text-muted-foreground">
+                      Add <strong className="text-primary">{fmt(calculation.breakEven.extraNeeded)}</strong> more in deductions (80C/80D/HRA/others) for the <strong>Old Regime</strong> to beat the New Regime.
+                    </p>
+                  )}
+                </div>
+              </Card>
+            </motion.div>
+          )}
+
           {/* Summary Cards */}
           <motion.div variants={item} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <MetricCard title="Tax (Old Regime)" value={fmt(calculation?.old.total || 0)} change={`Deductions: ${fmt(calculation?.old.deductions || 0)}`} changeType="neutral" icon={Calculator} />
@@ -468,7 +596,7 @@ export default function TaxPlanner() {
                             </div>
                             <div>
                               <h4 className="font-bold capitalize">{regime} Tax Regime</h4>
-                              <p className="text-xs text-muted-foreground">For FY 2024-25 (AY 2025-26)</p>
+                              <p className="text-xs text-muted-foreground">For {fyConfig.label} ({fyConfig.ay})</p>
                             </div>
                           </div>
                           {isRec && <Badge className="bg-primary text-primary-foreground">Recommended</Badge>}
@@ -626,11 +754,45 @@ export default function TaxPlanner() {
                 </Card>
               )}
 
+              {/* Tax Bracket / Slab Reference */}
+              <CollapsibleSection title={`Tax Slabs (${fyConfig.label})`} icon={Info} iconColor="bg-primary/10 text-primary" defaultOpen={false}>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+                  <div className="rounded-lg border border-border/50 p-3">
+                    <p className="font-semibold mb-2">New Regime ({fyConfig.label})</p>
+                    <div className="space-y-1">
+                      {fyConfig.newSlabs.map((s, idx) => {
+                        const prev = idx === 0 ? 0 : fyConfig.newSlabs[idx - 1].limit;
+                        return (
+                          <div key={idx} className="flex justify-between text-muted-foreground">
+                            <span>{s.limit === Infinity ? `Above ${fmt(prev)}` : `${fmt(prev)} – ${fmt(s.limit)}`}</span>
+                            <span className="font-medium text-foreground">{(s.rate * 100).toFixed(0)}%</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-border/50 p-3">
+                    <p className="font-semibold mb-2">Old Regime</p>
+                    <div className="space-y-1">
+                      {OLD_SLABS.map((s, idx) => {
+                        const prev = idx === 0 ? 0 : OLD_SLABS[idx - 1].limit;
+                        return (
+                          <div key={idx} className="flex justify-between text-muted-foreground">
+                            <span>{s.limit === Infinity ? `Above ${fmt(prev)}` : `${fmt(prev)} – ${fmt(s.limit)}`}</span>
+                            <span className="font-medium text-foreground">{(s.rate * 100).toFixed(0)}%</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              </CollapsibleSection>
+
               {/* Tax Disclaimer */}
               <div className="p-4 bg-muted/30 rounded-xl border border-dashed flex items-start gap-3">
                 <Info className="h-5 w-5 text-primary shrink-0 mt-0.5" />
                 <p className="text-xs text-muted-foreground leading-relaxed">
-                  <strong>Tax Disclaimer:</strong> This calculation is based on standard slabs and rates for FY 2024-25 (AY 2025-26) after the July 2024 Budget. Capital gains tax rates: STCG Equity @ 20%, LTCG Equity @ 12.5% above ₹1.25L, LTCG Other @ 12.5% without indexation. FD interest and dividends are taxed at slab rates. It does not account for surcharge (income &gt; 50L), Section 54 exemptions on property, or grandfathering provisions. Please consult a CA for official filings.
+                  <strong>Tax Disclaimer:</strong> This calculation is based on standard slabs and rates for {fyConfig.label} ({fyConfig.ay}). Capital gains tax rates: STCG Equity @ 20%, LTCG Equity @ 12.5% above ₹1.25L, LTCG Other @ 12.5% without indexation. FD interest and dividends are taxed at slab rates. It does not account for surcharge (income &gt; 50L), Section 54 exemptions on property, or grandfathering provisions. Please consult a CA for official filings.
                 </p>
               </div>
             </motion.div>
