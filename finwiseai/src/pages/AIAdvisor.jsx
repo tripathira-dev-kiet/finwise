@@ -62,6 +62,11 @@ export default function AIAdvisor() {
     setIsGenerating(true);
 
     try {
+      const history = messages
+        .filter((m) => (m.role === "user" || m.role === "assistant") && typeof m.content === "string" && !m.content.startsWith("⚠️"))
+        .slice(-10)
+        .map(({ role, content }) => ({ role, content }));
+
       const res = await fetch(`${API_URL}/api/ai-advisor/analyze`, {
         method: 'POST',
         headers: {
@@ -69,7 +74,8 @@ export default function AIAdvisor() {
         },
         body: JSON.stringify({
           uid: user.uid,
-          message: msg
+          message: msg,
+          history,
         })
       });
 
